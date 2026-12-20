@@ -10,12 +10,7 @@ import keyboards as kb
 from config import ADMIN_ID
 
 class Form(StatesGroup):
-    name = State()
-    age = State()
-    experience = State()
-    link = State()
-    time = State()
-    reason = State()
+    answering = State()
 
 class FreeText(StatesGroup):
     waiting = State()
@@ -65,81 +60,79 @@ def register(dp, bot: Bot):
             return False
         return True
 
+    # --- Динамическая анкета ---
     @dp.message(F.text == "📝 Заполнить анкету")
     async def start_form(message: Message, state: FSMContext):
         if not await require_channel(message, state):
             return
-        await message.answer("1️⃣ Как вас зовут?", reply_markup=kb.cancel_kb)
-        await state.set_state(Form.name)
+        questions = db.get_questions()
+        if not questions:
+            await message.answer("⚠️ Вопросы анкеты ещё не настроены админом.")
+            return
+        await state.update_data(q_index=0, answers=[])
+        await state.set_state(Form.answering)
+        await message.answer(
+            f"1/{len(questions)}. {questions[0][1]}",
+            reply_markup=kb.cancel_kb
+        )
 
-    @dp.message(Form.name)
-    async def form_name(message: Message, state: FSMContext):
-        await state.update_data(name=message.text)
-        await message.answer("2️⃣ Сколько вам лет?")
-        await state.set_state(Form.age)
+    @dp.message(Form.answering)
+    async def answer_question(message: Message, state: FSMContext):
+        if message.text == "❌ Отмена":
+            await state.clear()
+            await message.answer("Отменено.", reply_markup=kb.main_kb)
+            return
 
-    @dp.message(Form.age)
-    async def form_age(message: Message, state: FSMContext):
-        await state.update_data(age=message.text)
-        await message.answer("3️⃣ Есть ли опыт администрирования? Расскажите.")
-        await state.set_state(Form.experience)
+        data = await state.get_data()
+        questions = db.get_questions()
+        idx = data.get("q_index", 0)
+        answers = data.get("answers", [])
+        answers.append((questions[idx][1], message.text))
+        idx += 1
 
-    @dp.message(Form.experience)
-    async def form_exp(message: Message, state: FSMContext):
-        await state.update_data(experience=message.text)
-        await message.answer("4️⃣ Ссылка на профиль/канал (если есть).")
-        await state.set_state(Form.link)
+        if idx < len(questions):
+            await state.update_data(q_index=idx, answers=answers)
+            await message.answer(f"{idx + 1}/{len(questions)}. {questions[idx][1]}")
+            return
 
-    @dp.message(Form.link)
-    async def form_link(message: Message, state: FSMContext):
-        await state.update_data(link=message.text)
-        await message.answer("5️⃣ Сколько времени в день готовы уделять?")
-        await state.set_state(Form.time)
+        await state.update_data(answers=answers)
+        await finish_form(message, state)
 
-    @dp.message(Form.time)
-    async def form_time(message: Message, state: FSMContext):
-        await state.update_data(time=message.text)
-        await message.answer("6️⃣ Почему хотите стать админом именно этого канала?")
-        await state.set_state(Form.reason)
-
-    @dp.message(Form.reason)
-    async def form_reason(message: Message, state: FSMContext):
-        await state.update_data(reason=message.text)
+    async def finish_form(message: Message, state: FSMContext):
         data = await state.get_data()
         user = message.from_user
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        answers = data.get("answers", [])
+        name = answers[0][1] if answers else user.full_name
 
         app_id = db.insert_app(
             user.id, user.username, data["channel_id"], data["channel_name"],
-            data["name"], data["age"], data["experience"], data["link"],
-            data["time"], data["reason"], "form", now
+            name, "form", now
         )
+        for q_text, ans in answers:
+            db.add_answer(app_id, q_text, ans)
 
+        lines = "\n".join([f"• <b>{q}</b>: {a}" for q, a in answers])
         await bot.send_message(
             ADMIN_ID,
             f"📥 <b>Новая заявка #{app_id}</b> (анкета)\n"
             f"📢 Канал: <b>{data['channel_name']}</b>\n\n"
-            f"👤 {data['name']} (@{user.username or 'нет'})\n"
-            f"🆔 <code>{user.id}</code>\n"
-            f"🎂 {data['age']} лет\n"
-            f"💼 {data['experience']}\n"
-            f"🔗 {data['link']}\n"
-            f"⏰ {data['time']}\n"
-            f"💬 {data['reason']}",
+            f"👤 {name} (@{user.username or 'нет'})\n"
+            f"🆔 <code>{user.id}</code>\n\n"
+            f"{lines}",
             parse_mode="HTML",
             reply_markup=kb.app_buttons(app_id)
         )
-
         await message.answer("✅ Заявка отправлена! Ожидайте ответа.", reply_markup=kb.main_kb)
         await state.clear()
 
+    # --- Свободное сообщение ---
     @dp.message(F.text == "✉️ Отправить сообщением")
     async def start_free(message: Message, state: FSMContext):
         if not await require_channel(message, state):
             return
         await message.answer(
-            "Напишите всё, что хотите сообщить о себе (имя, опыт, ссылки, почему хотите).\n"
-            "Одним сообщением.",
+            "Напишите всё, что хотите сообщить о себе. Одним сообщением.",
             reply_markup=kb.cancel_kb
         )
         await state.set_state(FreeText.waiting)
@@ -151,15 +144,13 @@ def register(dp, bot: Bot):
             await message.answer("⚠️ Сначала выберите канал: /start")
             await state.clear()
             return
-
         user = message.from_user
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
-
         app_id = db.insert_app(
             user.id, user.username, data["channel_id"], data["channel_name"],
-            user.full_name, None, None, None, None, message.text, "message", now
+            user.full_name, "message", now
         )
-
+        db.add_answer(app_id, "Сообщение", message.text)
         await bot.send_message(
             ADMIN_ID,
             f"📥 <b>Новая заявка #{app_id}</b> (сообщение)\n"
@@ -170,6 +161,5 @@ def register(dp, bot: Bot):
             parse_mode="HTML",
             reply_markup=kb.app_buttons(app_id)
         )
-
         await message.answer("✅ Сообщение отправлено! Ожидайте ответа.", reply_markup=kb.main_kb)
         await state.clear()
