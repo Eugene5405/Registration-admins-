@@ -4,6 +4,7 @@ from config import DATABASE_URL
 def get_conn():
     return psycopg.connect(DATABASE_URL)
 
+# ==================== ИНИЦИАЛИЗАЦИЯ ====================
 def init_db():
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -22,14 +23,24 @@ def init_db():
                     channel_id INTEGER,
                     channel_name TEXT,
                     name TEXT,
-                    age TEXT,
-                    experience TEXT,
-                    link TEXT,
-                    time TEXT,
-                    reason TEXT,
                     source TEXT DEFAULT 'form',
                     status TEXT DEFAULT 'pending',
                     created_at TEXT
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS questions (
+                    id SERIAL PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    position INTEGER NOT NULL
+                )
+            """)
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS answers (
+                    id SERIAL PRIMARY KEY,
+                    app_id INTEGER REFERENCES apps(id) ON DELETE CASCADE,
+                    question_text TEXT,
+                    answer TEXT
                 )
             """)
             conn.commit()
@@ -56,6 +67,28 @@ def seed_channels(channels_raw: str):
                 )
             conn.commit()
 
+def seed_default_questions():
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM questions")
+            if cur.fetchone()[0] > 0:
+                return
+            defaults = [
+                "Как вас зовут?",
+                "Сколько вам лет?",
+                "Есть ли опыт администрирования? Расскажите.",
+                "Ссылка на профиль/канал (если есть).",
+                "Сколько времени в день готовы уделять?",
+                "Почему хотите стать админом именно этого канала?",
+            ]
+            for i, text in enumerate(defaults, start=1):
+                cur.execute(
+                    "INSERT INTO questions (text, position) VALUES (%s, %s)",
+                    (text, i)
+                )
+            conn.commit()
+
+# ==================== КАНАЛЫ ====================
 def get_channels():
     with get_conn() as conn:
         with conn.cursor() as cur:
@@ -68,20 +101,81 @@ def get_channel(channel_id: int):
             cur.execute("SELECT name FROM channels WHERE id=%s", (channel_id,))
             return cur.fetchone()
 
+def add_channel(name: str, username: str = ""):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO channels (name, username) VALUES (%s, %s) RETURNING id",
+                (name, username)
+            )
+            cid = cur.fetchone()[0]
+            conn.commit()
+            return cid
+
+def delete_channel(channel_id: int):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM channels WHERE id=%s", (channel_id,))
+            conn.commit()
+
+# ==================== ВОПРОСЫ ====================
+def get_questions():
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT id, text, position FROM questions ORDER BY position, id")
+            return cur.fetchall()
+
+def add_question(text: str):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(position), 0) FROM questions")
+            pos = cur.fetchone()[0] + 1
+            cur.execute(
+                "INSERT INTO questions (text, position) VALUES (%s, %s) RETURNING id",
+                (text, pos)
+            )
+            qid = cur.fetchone()[0]
+            conn.commit()
+            return qid
+
+def delete_question(qid: int):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM questions WHERE id=%s", (qid,))
+            conn.commit()
+
+# ==================== ЗАЯВКИ ====================
 def insert_app(user_id, username, channel_id, channel_name,
-               name, age, experience, link, time, reason, source, created_at):
+               name, source, created_at):
     with get_conn() as conn:
         with conn.cursor() as cur:
             cur.execute("""
                 INSERT INTO apps (user_id, username, channel_id, channel_name,
-                                  name, age, experience, link, time, reason, source, created_at)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                RETURNING id
+                                  name, source, created_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id
             """, (user_id, username, channel_id, channel_name,
-                  name, age, experience, link, time, reason, source, created_at))
+                  name, source, created_at))
             app_id = cur.fetchone()[0]
             conn.commit()
             return app_id
+
+def add_answer(app_id: int, question_text: str, answer: str):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO answers (app_id, question_text, answer) VALUES (%s,%s,%s)",
+                (app_id, question_text, answer)
+            )
+            conn.commit()
+
+def get_answers(app_id: int):
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT question_text, answer FROM answers WHERE app_id=%s ORDER BY id",
+                (app_id,)
+            )
+            return cur.fetchall()
 
 def get_recent_apps(limit=20):
     with get_conn() as conn:
