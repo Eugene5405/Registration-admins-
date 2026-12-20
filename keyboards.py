@@ -2,7 +2,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup, KeyboardButton,
     InlineKeyboardMarkup, InlineKeyboardButton
 )
-from db import get_channels
+from db import get_channels, get_questions
 
 def channels_kb():
     rows = get_channels()
@@ -29,8 +29,9 @@ cancel_kb = ReplyKeyboardMarkup(
 
 admin_kb = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="📋 Все заявки", callback_data="admin:list")],
-    [InlineKeyboardButton(text="🗂 По каналам", callback_data="admin:channels")],
     [InlineKeyboardButton(text="📊 Статистика", callback_data="admin:stats")],
+    [InlineKeyboardButton(text="📢 Управление каналами", callback_data="admin:channels_manage")],
+    [InlineKeyboardButton(text="📝 Управление вопросами", callback_data="admin:questions_manage")],
 ])
 
 def app_buttons(app_id: int):
@@ -40,3 +41,17 @@ def app_buttons(app_id: int):
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"reject:{app_id}"),
         ]
     ])
+
+def channels_manage_kb():
+    rows = get_channels()
+    kb_list = [[InlineKeyboardButton(text=f"❌ {name}", callback_data=f"delch:{cid}")] for cid, name in rows]
+    kb_list.append([InlineKeyboardButton(text="➕ Добавить канал", callback_data="addch")])
+    kb_list.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:back")])
+    return InlineKeyboardMarkup(inline_keyboard=kb_list)
+
+def questions_manage_kb():
+    rows = get_questions()
+    kb_list = [[InlineKeyboardButton(text=f"❌ {text[:40]}", callback_data=f"delq:{qid}")] for qid, text, _ in rows]
+    kb_list.append([InlineKeyboardButton(text="➕ Добавить вопрос", callback_data="addq")])
+    kb_list.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="admin:back")])
+    return InlineKeyboardMarkup(inline_keyboard=kb_list)
